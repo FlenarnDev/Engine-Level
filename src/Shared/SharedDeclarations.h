@@ -14,7 +14,7 @@ using namespace RE;
 
 // Internal
 #define MOD_ESM "FalloutCascadia.esm"
-#define CURRENT_ESP "CAS_TBM_03.esp"
+#define CURRENT_ESP "CAS_Keypad_01.esp"
 
 namespace Cascadia
 {

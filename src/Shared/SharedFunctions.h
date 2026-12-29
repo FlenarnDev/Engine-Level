@@ -61,5 +61,14 @@ namespace Cascadia
 		bool RegisterPapyrusFuncs(BSScript::IVirtualMachine* vm);
 
 		bool IsRadiusMarkerStatic(const TESObjectREFR* object);
+
+		struct HUDColorRGB
+		{
+			std::uint32_t r = 255;
+			std::uint32_t g = 255;
+			std::uint32_t b = 255;
+		};
+
+		HUDColorRGB GetGameplayHUDColor();
 	}
 }

@@ -17,6 +17,7 @@
 #include "Shared/Hooks.h"
 #include "Systems/ItemDegradation.h"
 #include "Menus/PipboyTabs.h"
+#include "Menus/KeypadF4.h"
 
 namespace
 {
@@ -53,6 +54,7 @@ namespace
 			Cascadia::Skills::GetLevelUpFormsFromGame();
 			Cascadia::LockLevels::InitializeLockLevelNamesArray();
 			Cascadia::RegisterForCameraFarDistanceOverride();
+			Cascadia::Keypad::RegisterMenu();
 
 			REX::INFO("{:s} - kGameDataReady", "Cascadia Gameplay Systems");
 			break;

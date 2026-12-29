@@ -1,5 +1,9 @@
 #include "Shared/Hooks.h"
 #include <RE/P/PipboyInventoryMenu.h>
+#include "../Menus/KeypadF4.h"
+#include "../Systems/ProximityMarkers.h"
+#include <RE/H/HUDCompassMarkerBase.h>
+#include <RE/H/HUDMarkerData.h>
 
 using namespace RE;
 
@@ -91,15 +95,38 @@ namespace Cascadia
 		{
 			if (a_refData) {
 				if (auto refr = a_refData->reference.get()) {
-					if (auto* base = refr->GetObjectReference()) {
-						if (Shared::IsRadiusMarkerStatic(refr.get())) {
-							return 1;
-						}
+					if (ProximityMarkers::IsProximityTarget(refr.get())) {
+						return 1;
 					}
 				}
 			}
 
 			return PipboyBuildQuestTargetMarker_Original(a1, a_refData, a3);
+		}
+
+		typedef void(ExamineMenuSetMouseRotationSig)(RE::ExamineMenu*, bool);
+		REL::Relocation<ExamineMenuSetMouseRotationSig> ExamineMenuSetMouseRotation_Original;
+		void HookExamineMenuSetMouseRotation(RE::ExamineMenu* a_this, bool a_rotation) {
+			if (Keypad::bIsInKeypadMenu) {
+				// Wer're in keypad menu no rotations allowed.
+				ExamineMenuSetMouseRotation_Original(a_this, false);
+				return;
+			}
+
+			ExamineMenuSetMouseRotation_Original(a_this, a_rotation);
+		}
+
+		typedef void(ExamineMenuAdjustZoomSig)(RE::ExamineMenu*, bool, float);
+		REL::Relocation<ExamineMenuAdjustZoomSig> ExamineMenuAdjustZoom_Original;
+		void HookExamineMenuAdjustZoom(ExamineMenu* a_this, bool aIn, float aModifier) {
+			if (Keypad::bIsInKeypadMenu) {
+				// Wer're in keypad menu no zoom allowed.
+				ExamineMenuAdjustZoom_Original(a_this, aIn, 0.0f);
+				//a_this->zoomDistance = 
+				return;
+			}
+
+			ExamineMenuAdjustZoom_Original(a_this, aIn, aModifier);
 		}
 
 		typedef void(PipboyMapDataUpdateQuestMarkersSig)(PipboyMapData*, PipboyArray*, BSTHashMap<ObjectRefHandle, PipboyObject*>*, MapMarker::MARKER_SCOPE, float);
@@ -109,6 +136,149 @@ namespace Cascadia
 			// TODO: clear hashmap here
 
 			PipboyMapDataUpdateQuestMarkers_Original(a_this, a_questMarkers, a_questMarkerMap, a_scope, a_heightReference);
+		}
+
+		typedef void(HUDCompassMarker_SetCompassMarkerDataSig)(RE::HUDCompassMarkerBase*, const RE::HUDMarkerData*);
+		REL::Relocation<HUDCompassMarker_SetCompassMarkerDataSig> HUDCompassMarker_SetCompassMarkerData_Original;
+		void HookHUDCompassMarker_SetCompassMarkerData(RE::HUDCompassMarkerBase* a_this, const RE::HUDMarkerData* a_data)
+		{
+			HUDCompassMarker_SetCompassMarkerData_Original(a_this, a_data);
+			if (!a_this || !a_data) {
+				return;
+			}
+
+			// Proximity visual state applies strictly to direct quest markers (load doors & others stay normal).
+			ProximityMarkers::ProximityMarkerInfo info{};
+			if (a_data->markerIconType == RE::MarkerIconTypes::kQuest) {
+				const auto ref = a_data->marketTarget.get();
+				info = ProximityMarkers::Resolve(
+					ref.get(),
+					a_data->markerLocation,
+					a_data->distanceToPlayerSq,
+					a_data->markerDisplayDistance);
+			}
+
+			// Always dispatch so pooled clips reused for normal objectives reset cleanly.
+			ProximityMarkers::DispatchMarkerTypeToAS3(a_this, info);
+
+			if (info.isProximity && info.isInsideZone) {
+				ProximityMarkers::SetDisplayObjectVisibility(a_this, false);
+			}
+			else {
+				ProximityMarkers::SetDisplayObjectVisibility(a_this, true);
+				if (info.isProximity) {
+					ProximityMarkers::SetCompassEdgeDistanceText(a_this, info.edgeDisplayDist);
+				}
+			}
+		}
+
+		typedef void(HUDFloatingQuestMarkers_UpdateFloatingQuestMarkersSig)(RE::BSGFxShaderFXTarget*);
+		REL::Relocation<HUDFloatingQuestMarkers_UpdateFloatingQuestMarkersSig> HUDFloatingQuestMarkers_UpdateFloatingQuestMarkers_Original;
+		void HookHUDFloatingQuestMarkers_UpdateFloatingQuestMarkers(RE::BSGFxShaderFXTarget* a_this)
+		{
+			HUDFloatingQuestMarkers_UpdateFloatingQuestMarkers_Original(a_this);
+			if (!a_this) {
+				return;
+			}
+
+			// In 1.11.240.0, QuestMarker::SetCompassMarkerData is inlined inside UpdateFloatingQuestMarkers.
+			// Iterate HUDFloatingQuestMarkers::FloatingMarkersA (+0xF8) directly every frame so vanilla
+			// can never re-show a 3D floating world marker for a proximity objective.
+			const auto* floatingMarkers = reinterpret_cast<const RE::BSTArray<RE::BSGFxShaderFXTarget*>*>(
+				reinterpret_cast<std::uintptr_t>(a_this) + ProximityMarkers::kHUDFloatingQuestMarkers_MarkersA_Offset);
+			if (!floatingMarkers) {
+				return;
+			}
+
+			for (RE::BSGFxShaderFXTarget* marker : *floatingMarkers) {
+				if (!marker) {
+					continue;
+				}
+
+				const auto* data = reinterpret_cast<const RE::HUDMarkerData*>(
+					reinterpret_cast<std::uintptr_t>(marker) + ProximityMarkers::kHUDFloatingQuestMarker_Data_Offset);
+
+				const auto ref = data->marketTarget.get();
+				const bool isProx = (data->markerIconType == RE::MarkerIconTypes::kQuest) &&
+				                    ProximityMarkers::IsProximityTarget(ref.get());
+
+				if (isProx) {
+					Scaleform::GFx::Value visibleFalse(false);
+					Scaleform::GFx::Value alphaZero(0.0);
+					marker->SetMember("visible", visibleFalse);
+					marker->SetMember("alpha", alphaZero);
+					Scaleform::GFx::Value floatingSubClip;
+					if (marker->GetMember("FloatingTargetSubClip", &floatingSubClip) && floatingSubClip.IsObject()) {
+						floatingSubClip.SetMember("visible", visibleFalse);
+						floatingSubClip.SetMember("alpha", alphaZero);
+					}
+				}
+				else {
+					// Restore visible only (do not overwrite vanilla distance/unused alpha).
+					Scaleform::GFx::Value visibleTrue(true);
+					marker->SetMember("visible", visibleTrue);
+					Scaleform::GFx::Value floatingSubClip;
+					if (marker->GetMember("FloatingTargetSubClip", &floatingSubClip) && floatingSubClip.IsObject()) {
+						floatingSubClip.SetMember("visible", visibleTrue);
+					}
+				}
+			}
+		}
+
+		typedef void(HUDCompassBase_ProcessCompassMarkerFunctorSig)(RE::BSGFxShaderFXTarget*);
+		REL::Relocation<HUDCompassBase_ProcessCompassMarkerFunctorSig> HUDCompassBase_ProcessCompassMarkerFunctor_Original;
+		void HookHUDCompassBase_ProcessCompassMarkerFunctor(RE::BSGFxShaderFXTarget* a_this)
+		{
+			HUDCompassBase_ProcessCompassMarkerFunctor_Original(a_this);
+			if (!a_this) {
+				return;
+			}
+
+			bool anyInside = false;
+			const auto* questMarkers = reinterpret_cast<const RE::BSTArray<std::unique_ptr<RE::HUDCompassMarkerBase>>*>(
+				reinterpret_cast<std::uintptr_t>(a_this) + ProximityMarkers::kHUDCompassBase_QuestMarkersA_Offset);
+
+			if (questMarkers) {
+				for (const auto& markerPtr : *questMarkers) {
+					if (!markerPtr) {
+						continue;
+					}
+
+					const auto* data = reinterpret_cast<const RE::HUDMarkerData*>(
+						reinterpret_cast<std::uintptr_t>(markerPtr.get()) + ProximityMarkers::kHUDCompassMarker_Data_Offset);
+					if (data->markerIconType != RE::MarkerIconTypes::kQuest) {
+						continue;
+					}
+
+					const auto ref = data->marketTarget.get();
+					const auto info = ProximityMarkers::Resolve(
+						ref.get(),
+						data->markerLocation,
+						data->distanceToPlayerSq,
+						data->markerDisplayDistance);
+
+					ProximityMarkers::DispatchMarkerTypeToAS3(markerPtr.get(), info);
+
+					if (info.isProximity && info.isInsideZone) {
+						anyInside = true;
+						// Re-enforce hidden icon after UpdateCompassMarkerDisplay ran at the end of ProcessCompassMarkerFunctor.
+						ProximityMarkers::SetDisplayObjectVisibility(markerPtr.get(), false);
+					}
+					else {
+						// Restore icon when exiting the proximity zone or when pooled clips are reused.
+						ProximityMarkers::SetDisplayObjectVisibility(markerPtr.get(), true);
+						if (info.isProximity) {
+							ProximityMarkers::SetCompassEdgeDistanceText(markerPtr.get(), info.edgeDisplayDist);
+						}
+					}
+				}
+			}
+
+			// 0 = unchanged, 1 = true->false (exited area), 2 = false->true (entered area)
+			const std::uint8_t transition = ProximityMarkers::UpdateInsideObjectiveAreaState(anyInside);
+			if (transition != 0) {
+				ProximityMarkers::DispatchInsideObjectiveAreaToAS3(a_this, transition);
+			}
 		}
 
 		void HookWorkbenchMenuBaseShowBuildFailureMessage_PowerArmorModMenu()
@@ -2168,7 +2338,18 @@ namespace Cascadia
 				// @TODO TO FIX
 				slimOk &= RegisterDetourFunction(RE::ID::PipboyMapData::UpdateQuestMarkers, &HookPipboyMapDataUpdateQuestMarkers, PipboyMapDataUpdateQuestMarkers_Original, "PipboyMapDataUpdateQuestMarkers"sv);
 
+
+
+				slimOk &= RegisterDetourFunction(ID::ExamineMenu::SetMouseRotation, &HookExamineMenuSetMouseRotation, ExamineMenuSetMouseRotation_Original, "ExamineMenuSetMouseRotation"sv);
+				slimOk &= RegisterDetourFunction(ID::ExamineMenu::AdjustZoom, &HookExamineMenuAdjustZoom, ExamineMenuAdjustZoom_Original, "ExamineMenuAdjustZoom"sv);
+
+				slimOk &= RegisterDetourFunction(ID::HUDCompassMarker::SetCompassMarkerData, &HookHUDCompassMarker_SetCompassMarkerData, HUDCompassMarker_SetCompassMarkerData_Original, "HUDCompassMarker_SetCompassMarkerData"sv);
+				slimOk &= RegisterDetourFunction(ID::HUDFloatingQuestMarkers::UpdateFloatingQuestMarkers, &HookHUDFloatingQuestMarkers_UpdateFloatingQuestMarkers, HUDFloatingQuestMarkers_UpdateFloatingQuestMarkers_Original, "HUDFloatingQuestMarkers_UpdateFloatingQuestMarkers"sv);
+				slimOk &= RegisterDetourFunction(ID::HUDCompassBase::ProcessCompassMarkerFunctor, &HookHUDCompassBase_ProcessCompassMarkerFunctor, HUDCompassBase_ProcessCompassMarkerFunctor_Original, "HUDCompassBase_ProcessCompassMarkerFunctor"sv);
+				
+
 				hrSlimDetours = slimOk ? SlimDetoursTransactionCommit() : (SlimDetoursTransactionAbort(), E_FAIL);
+
 			}
 			if (FAILED(hrSlimDetours)) {
 				REX::CRITICAL("SlimDetours hook transaction failed (hr={:#010x})", static_cast<unsigned long>(hrSlimDetours));
