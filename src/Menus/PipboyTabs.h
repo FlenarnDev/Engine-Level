@@ -117,12 +117,6 @@ namespace Cascadia
 					}
 
 					// 2. Active static proximity marker objectives (e.g. CAS_ProximityObjectiveMarker with ExtraRadius).
-					REX::INFO(
-						"GetAreas: MapProximityAreas={}, player->objectives={}, CustomMarkerForm={:08X}",
-						Shared::PipboyMap::MapProximityAreas.size(),
-						player->objectives.size(),
-						Shared::CustomProximityMapMarkerForm ? Shared::CustomProximityMapMarkerForm->GetFormID() : 0);
-
 					for (const auto& instObj : player->objectives) {
 						const auto* obj = instObj.objective;
 						if (!obj || !obj->ownerQuest ||
@@ -155,22 +149,6 @@ namespace Cascadia
 								const float radius = extraRadius ? extraRadius->radius : -1.0f;
 
 								if (!sameCell || !isStatic || radius <= 0.0f) {
-									const auto* pCell = player->GetParentCell() ? player->GetParentCell() : player->GetSaveParentCell();
-									const auto* tCell = refr->GetParentCell() ? refr->GetParentCell() : refr->GetSaveParentCell();
-									REX::INFO(
-										"GetAreas: skip obj='{}' ref={:08X} base={:08X} sameCell={} isStatic={} radius={} | pCell={:08X}(int={},ws={:08X}) tCell={:08X}(int={},ws={:08X})",
-										obj->displayText.c_str(),
-										refr->GetFormID(),
-										refr->GetObjectReference() ? refr->GetObjectReference()->GetFormID() : 0,
-										sameCell,
-										isStatic,
-										radius,
-										pCell ? pCell->GetFormID() : 0,
-										pCell ? pCell->IsInterior() : false,
-										(pCell && !pCell->IsInterior() && pCell->worldSpace) ? pCell->worldSpace->GetFormID() : 0,
-										tCell ? tCell->GetFormID() : 0,
-										tCell ? tCell->IsInterior() : false,
-										(tCell && !tCell->IsInterior() && tCell->worldSpace) ? tCell->worldSpace->GetFormID() : 0);
 									continue;
 								}
 

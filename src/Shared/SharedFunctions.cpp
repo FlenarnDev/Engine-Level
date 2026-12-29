@@ -321,5 +321,22 @@ namespace Cascadia
 			       object->extraList != nullptr &&
 			       object->extraList->HasType<ExtraRadius>();
 		}
+
+		HUDColorRGB GetGameplayHUDColor()
+		{
+			HUDColorRGB color{};
+			if (auto* ini = RE::INIPrefSettingCollection::GetSingleton()) {
+				if (const auto* sR = ini->GetSetting("iHUDColorR:Interface")) {
+					color.r = static_cast<std::uint32_t>(std::clamp(sR->GetInt(), 0, 255));
+				}
+				if (const auto* sG = ini->GetSetting("iHUDColorG:Interface")) {
+					color.g = static_cast<std::uint32_t>(std::clamp(sG->GetInt(), 0, 255));
+				}
+				if (const auto* sB = ini->GetSetting("iHUDColorB:Interface")) {
+					color.b = static_cast<std::uint32_t>(std::clamp(sB->GetInt(), 0, 255));
+				}
+			}
+			return color;
+		}
 	}
 }

@@ -405,7 +405,7 @@ namespace Cascadia
 
 				if (scene)
 				{
-					scene->parentQuest->GetAliasedRef(&targetHandle, playerDialogue->actorID);
+					targetHandle = scene->parentQuest->GetAliasedRef(playerDialogue->actorID);
 				}
 
 				auto REFRptr = targetHandle.get();
@@ -435,7 +435,7 @@ namespace Cascadia
 
 			if (scene)
 			{
-				scene->parentQuest->GetAliasedRef(&targetHandle, action->actorID);
+				targetHandle = scene->parentQuest->GetAliasedRef(action->actorID);
 			}
 
 			auto REFRptr = targetHandle.get();
@@ -465,7 +465,7 @@ namespace Cascadia
 
 			if (scene)
 			{
-				scene->parentQuest->GetAliasedRef(&targetHandle, a_action->actorID);
+				targetHandle = scene->parentQuest->GetAliasedRef(a_action->actorID);
 			}
 
 			NiPointer<TESObjectREFR> REFRptr = targetHandle.get();

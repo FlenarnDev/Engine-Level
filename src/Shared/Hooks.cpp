@@ -190,8 +190,6 @@ namespace Cascadia
 				return;
 			}
 
-			static std::uint32_t s_lastLoggedFloatingRef = 0;
-
 			for (RE::BSGFxShaderFXTarget* marker : *floatingMarkers) {
 				if (!marker) {
 					continue;
@@ -203,12 +201,6 @@ namespace Cascadia
 				const auto ref = data->marketTarget.get();
 				const bool isProx = (data->markerIconType == RE::MarkerIconTypes::kQuest) &&
 				                    ProximityMarkers::IsProximityTarget(ref.get());
-
-				if (isProx && ref && ref->GetFormID() != s_lastLoggedFloatingRef) {
-					s_lastLoggedFloatingRef = ref->GetFormID();
-					REX::INFO("FloatingQuestMarker HIDDEN (UpdateFloatingQuestMarkers): ref={:08X} iconType={}",
-						ref->GetFormID(), static_cast<std::uint32_t>(data->markerIconType));
-				}
 
 				if (isProx) {
 					Scaleform::GFx::Value visibleFalse(false);

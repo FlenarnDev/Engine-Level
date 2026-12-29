@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 namespace Cascadia
 {
@@ -11,6 +12,124 @@ namespace Cascadia
 		namespace
 		{
 			bool g_isInsideAnyObjectiveArea = false;
+
+			RE::HUDMenu*                             g_registeredHUDMenu = nullptr;
+			Scaleform::GFx::Movie*                   g_registeredHUDMovie = nullptr;
+			std::unique_ptr<RE::BSGFxShaderFXTarget> g_proximityBarFXTarget;
+			std::unique_ptr<RE::BSGFxShaderFXTarget> g_insideAreaTextFXTarget;
+
+			void ReleaseProximityFXTargets()
+			{
+				if (g_registeredHUDMenu && (g_proximityBarFXTarget || g_insideAreaTextFXTarget)) {
+					auto* ui = RE::UI::GetSingleton();
+					if (ui) {
+						if (auto hudMenu = ui->GetMenu<RE::HUDMenu>(); hudMenu && hudMenu.get() == g_registeredHUDMenu) {
+							auto& fxList = hudMenu->shaderFXObjects;
+							auto  removePtr = [&](RE::BSGFxShaderFXTarget* a_ptr) {
+								if (!a_ptr) {
+									return;
+								}
+								for (auto it = fxList.begin(); it != fxList.end(); ++it) {
+									if (*it == a_ptr) {
+										fxList.erase(it);
+										break;
+									}
+								}
+							};
+							removePtr(g_proximityBarFXTarget.get());
+							removePtr(g_insideAreaTextFXTarget.get());
+						}
+					}
+				}
+
+				g_proximityBarFXTarget.reset();
+				g_insideAreaTextFXTarget.reset();
+				g_registeredHUDMenu = nullptr;
+				g_registeredHUDMovie = nullptr;
+			}
+
+			class HUDMenuCloseSink final : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
+			{
+			public:
+				static HUDMenuCloseSink* GetSingleton()
+				{
+					static HUDMenuCloseSink singleton;
+					return &singleton;
+				}
+
+				RE::BSEventNotifyControl ProcessEvent(
+					const RE::MenuOpenCloseEvent&            a_event,
+					RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
+				{
+					if (!a_event.opening && a_event.menuName == RE::HUDMenu::MENU_NAME) {
+						ReleaseProximityFXTargets();
+					}
+					return RE::BSEventNotifyControl::kContinue;
+				}
+			};
+
+			// Fallout 4's HUDMenu renderer only composites pixels covered by registered
+			// BSGFxShaderFXTarget quads. Registering our root-level clips once lets AS3 own
+			// all layout, visibility, and animation without getting clipped to the compass/crosshair.
+			void EnsureProximityFXTargetsRegistered(const Scaleform::GFx::Value& a_rootObj)
+			{
+				auto* ui = RE::UI::GetSingleton();
+				if (!ui) {
+					return;
+				}
+
+				static bool s_closeSinkRegistered = false;
+				if (!s_closeSinkRegistered) {
+					if (auto* source = ui->GetEventSource<RE::MenuOpenCloseEvent>()) {
+						source->RegisterSink(HUDMenuCloseSink::GetSingleton());
+						s_closeSinkRegistered = true;
+					}
+				}
+
+				auto hudMenu = ui->GetMenu<RE::HUDMenu>();
+				if (!hudMenu || !hudMenu->uiMovie) {
+					return;
+				}
+
+				auto* movie = hudMenu->uiMovie.get();
+				if (hudMenu.get() == g_registeredHUDMenu && movie == g_registeredHUDMovie) {
+					return;
+				}
+
+				ReleaseProximityFXTargets();
+				g_registeredHUDMenu = hudMenu.get();
+				g_registeredHUDMovie = movie;
+
+				bool added = false;
+
+				auto registerClip = [&](const char* a_memberName, const char* a_path, std::unique_ptr<RE::BSGFxShaderFXTarget>& a_outTarget, bool a_keepDropshadow) {
+					if (!a_rootObj.HasMember(a_memberName)) {
+						REX::WARN("ProximityMarkers: HUDMenu root missing '{}', skipping BSGFxShaderFXTarget registration", a_memberName);
+						return;
+					}
+
+					a_outTarget = std::make_unique<RE::BSGFxShaderFXTarget>(*movie, a_path);
+					a_outTarget->CreateAndSetFiltersToHUD(RE::HUDColorTypes::kGameplayHUDColor, 1.0f);
+					const auto beforeFlags = a_outTarget->shaderFX.enabledStates.underlying();
+					if (!a_keepDropshadow) {
+						// Clear kUseAlphaForDropshadow / kBackgroundQuad so semi-transparent fades
+						// don't show a black shadow quad bleeding through the bar.
+						a_outTarget->shaderFX.enabledStates.reset(
+							RE::UIShaderColors::Flags::kUseAlphaForDropshadow,
+							RE::UIShaderColors::Flags::kBackgroundQuad);
+					}
+					(void)beforeFlags;
+					hudMenu->shaderFXObjects.push_back(a_outTarget.get());
+					added = true;
+				};
+
+				registerClip("HUDCompass_AreaProximity_mc", "root.HUDCompass_AreaProximity_mc", g_proximityBarFXTarget, false);
+				registerClip("InsideAreaText_mc", "root.InsideAreaText_mc", g_insideAreaTextFXTarget, true);
+
+				if (added) {
+					hudMenu->CacheShaderFXQuadsForRenderer_Impl();
+				}
+			}
 
 			// Fallback ratio used only if vanilla distanceToPlayerSq/markerDisplayDistance are unavailable.
 			constexpr float kFallbackUnitsPerMeter = 70.0f;
@@ -340,24 +459,35 @@ namespace Cascadia
 			std::uint8_t             a_transition)
 		{
 			if (!a_compassWidget) {
-				REX::INFO("InsideObjectiveArea transition={} skipped: compassWidget is null", a_transition);
 				return;
 			}
 
-			Scaleform::GFx::Value transitionVal(static_cast<std::uint32_t>(a_transition));
+			// Prefer HUDMenu root (main stage) registered via BSGFxShaderFXTarget, which handles
+			// native HUD color (HUDColorTypes::kGameplayHUDColor) and unclipped rendering.
+			Scaleform::GFx::Value rootObj;
+			if (a_compassWidget->GetMember("root", &rootObj) && rootObj.IsObject() && rootObj.HasMember("SetInsideObjectiveArea")) {
+				EnsureProximityFXTargetsRegistered(rootObj);
+				Scaleform::GFx::Value transitionArg(static_cast<std::uint32_t>(a_transition));
+				rootObj.Invoke("SetInsideObjectiveArea", nullptr, &transitionArg, 1);
+				return;
+			}
 
-			// Prefer BottomCenterGroup_mc (parent of CompassWidget_mc).
+			const auto hudColor = Shared::GetGameplayHUDColor();
+
+			Scaleform::GFx::Value args[4];
+			args[0] = static_cast<std::uint32_t>(a_transition);
+			args[1] = hudColor.r;
+			args[2] = hudColor.g;
+			args[3] = hudColor.b;
+
 			Scaleform::GFx::Value parentObj;
 			if (a_compassWidget->GetMember("parent", &parentObj) && parentObj.IsObject() && parentObj.HasMember("SetInsideObjectiveArea")) {
-				REX::INFO("InsideObjectiveArea transition={} -> parent.SetInsideObjectiveArea", a_transition);
-				parentObj.Invoke("SetInsideObjectiveArea", nullptr, &transitionVal, 1);
+				parentObj.Invoke("SetInsideObjectiveArea", nullptr, args, 4);
 				return;
 			}
 
-			const bool hasMember = a_compassWidget->HasMember("SetInsideObjectiveArea");
-			REX::INFO("InsideObjectiveArea transition={} parent missing method; widget hasMember={}", a_transition, hasMember);
-			if (hasMember) {
-				a_compassWidget->Invoke("SetInsideObjectiveArea", nullptr, &transitionVal, 1);
+			if (a_compassWidget->HasMember("SetInsideObjectiveArea")) {
+				a_compassWidget->Invoke("SetInsideObjectiveArea", nullptr, args, 4);
 			}
 		}
 	}
