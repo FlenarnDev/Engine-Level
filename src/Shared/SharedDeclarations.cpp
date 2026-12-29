@@ -66,42 +66,29 @@ namespace Cascadia
 			bool pap_add(std::monostate, std::uint32_t id, float x, float y, float radius, bool live_tracking, TESForm* quest)
 			{
 				const auto questCast = static_cast<TESQuest*>(quest);
-				auto it = MapProximityAreas.find(questCast);
-				if (it == MapProximityAreas.end()) {
-					for (auto objj : questCast->objectives) {
-						if (objj->index == id && objj->numTargets > 0 && objj->targets[0] != nullptr && !objj->targets[0]->target.empty()) {
-							const auto reff = objj->targets[0]->target[0]->reference;
-							if (Shared::IsRadiusMarkerStatic(reff.get().get())) {
-								const float markerRadius = reff->extraList->GetByType<ExtraRadius>()->radius;
-								REX::DEBUG("Added pap for a quest CUSTOM MARKER '{}', obj: '{}' with marker radius: {}", questCast->GetFullName(), objj->displayText.c_str(), markerRadius);
-								MapProximityAreas[questCast][id] = Area(0.0f, 0.0f, markerRadius, questCast, objj);
-							}
-							else {
-								MapProximityAreas[questCast][id] = Area(x, y, radius, questCast, objj);
-								REX::DEBUG("Added pap for a quest NOT CUSTOM MARKER '{}', obj: '{}'", questCast->GetFullName(), objj->displayText.c_str());
-							}
-							
-							break;
-						}
-					}
-				} else {
-					for (auto objj : questCast->objectives) {
-						if (objj->index == id && objj->numTargets > 0 && objj->targets[0] != nullptr && !objj->targets[0]->target.empty()) {
-							const auto reff = objj->targets[0]->target[0]->reference;
-							if (Shared::IsRadiusMarkerStatic(reff.get().get())) {
-								// @TODO GET RADIUS FROM THE MARKER FLEN!
-								const float markerRadius = reff->extraList->GetByType<ExtraRadius>()->radius;
-								REX::DEBUG("Added pap for a quest CUSTOM MARKER '{}', obj: '{}' with marker radius: {}", questCast->GetFullName(), objj->displayText.c_str(), markerRadius);
-								MapProximityAreas[questCast][id] = Area(0.0f, 0.0f, markerRadius, questCast, objj);
-							}
-							else {
-								MapProximityAreas[questCast][id] = Area(x, y, radius, questCast, objj);
-								REX::DEBUG("Added pap for a quest NOT CUSTOM MARKER '{}', obj: '{}'", questCast->GetFullName(), objj->displayText.c_str());
-							}
-						}
+				if (!questCast) {
+					return false;
+				}
 
-						break;
+				for (auto objj : questCast->objectives) {
+					if (!objj || objj->index != id || objj->numTargets == 0 || !objj->targets || objj->targets[0] == nullptr || objj->targets[0]->target.empty()) {
+						continue;
 					}
+
+					const auto reff = objj->targets[0]->target[0]->reference;
+					const auto* refPtr = reff.get().get();
+					if (Shared::IsRadiusMarkerStatic(refPtr)) {
+						const auto* extraRadius = refPtr->extraList ? refPtr->extraList->GetByType<ExtraRadius>() : nullptr;
+						const float markerRadius = extraRadius ? extraRadius->radius : radius;
+						REX::DEBUG("Added pap for a quest CUSTOM MARKER '{}', obj: '{}' with marker radius: {}", questCast->GetFullName(), objj->displayText.c_str(), markerRadius);
+						MapProximityAreas[questCast][id] = Area(0.0f, 0.0f, markerRadius, questCast, objj, live_tracking);
+					}
+					else {
+						MapProximityAreas[questCast][id] = Area(x, y, radius, questCast, objj, live_tracking);
+						REX::DEBUG("Added pap for a quest NOT CUSTOM MARKER '{}', obj: '{}'", questCast->GetFullName(), objj->displayText.c_str());
+					}
+
+					break;
 				}
 				return true;
 			}

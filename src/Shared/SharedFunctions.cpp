@@ -1,5 +1,6 @@
 #include "SharedFunctions.h"
 #include "SharedDeclarations.h"
+#include "Menus/KeypadF4.h"
 
 namespace Cascadia
 {
@@ -300,11 +301,25 @@ namespace Cascadia
 			if (!Shared::PipboyMap::RegisterFuncs(vm))
 				return false;
 
+			if (!Keypad::Papyrus::RegisterPapyrusFunctions(vm))
+				return false;
+
 			return true;
 		}
 		bool IsRadiusMarkerStatic(const TESObjectREFR* object)
 		{
-			return Shared::CustomProximityMapMarkerForm->GetFormID() == object->GetObjectReference()->GetFormID() && object->extraList != nullptr && object->extraList->HasType<ExtraRadius>();
+			if (!object || !Shared::CustomProximityMapMarkerForm) {
+				return false;
+			}
+
+			const auto* baseObj = object->GetObjectReference();
+			if (!baseObj) {
+				return false;
+			}
+
+			return Shared::CustomProximityMapMarkerForm->GetFormID() == baseObj->GetFormID() &&
+			       object->extraList != nullptr &&
+			       object->extraList->HasType<ExtraRadius>();
 		}
 	}
 }

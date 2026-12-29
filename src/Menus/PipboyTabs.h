@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Shared/SharedDeclarations.h"
+#include "Systems/ProximityMarkers.h"
 #include "Systems/Skills.h"
 #include <Shared/InventoryHelpers.h>
 
@@ -38,37 +39,148 @@ namespace Cascadia
 			{
 				Scaleform::GFx::Value arrVal;
 				a_params.movie->asMovieRoot->CreateArray(&arrVal);
-				for (const auto& kv : Shared::PipboyMap::MapProximityAreas) {
-					if (!kv.first || kv.second.empty()) continue;
 
-					for (const auto& area : kv.second) {
-						if (!Shared::IsQuestActive(area.second._quest) || !Shared::IsObjectiveDisplayed(area.second._objective))
+				const auto* player = PlayerCharacter::GetSingleton();
+				if (player) {
+					std::vector<std::pair<const RE::BGSQuestObjective*, RE::TESFormID>> emitted;
+					auto alreadyEmitted = [&](const RE::BGSQuestObjective* a_obj, RE::TESFormID a_refID) {
+						for (const auto& [obj, refID] : emitted) {
+							if (obj == a_obj && refID == a_refID) {
+								return true;
+							}
+						}
+						return false;
+					};
+
+					auto pushArea = [&](const RE::BGSQuestObjective* a_obj, RE::TESFormID a_refID, float a_x, float a_y, float a_radius) {
+						if (a_radius <= 0.0f || alreadyEmitted(a_obj, a_refID)) {
+							return;
+						}
+
+						Scaleform::GFx::Value entry;
+						a_params.movie->asMovieRoot->CreateObject(&entry);
+
+						entry.SetMember("x", a_x);
+						entry.SetMember("y", a_y);
+						entry.SetMember("radius", a_radius);
+						Scaleform::GFx::Value texx = a_obj->displayText.c_str();
+						entry.SetMember("obj_text", texx);
+						arrVal.PushBack(entry);
+						emitted.emplace_back(a_obj, a_refID);
+
+						REX::DEBUG("Area from CPP: x: {}, y: {}, radius: {}", a_x, a_y, a_radius);
+					};
+
+					// 1. Papyrus-registered MapProximityAreas (supports offset X/Y and custom radius overrides).
+					for (const auto& kv : Shared::PipboyMap::MapProximityAreas) {
+						if (!kv.first || kv.second.empty()) {
+							continue;
+						}
+
+						for (const auto& area : kv.second) {
+							if (!area.second._quest || !area.second._objective ||
+								!Shared::IsQuestActive(area.second._quest) ||
+								!Shared::IsObjectiveDisplayed(area.second._objective) ||
+								!area.second._objective->targets)
+							{
+								continue;
+							}
+
+							REX::DEBUG("Objective num targets: {}", area.second._objective->numTargets);
+
+							for (std::uint32_t targetIndex = 0; targetIndex < area.second._objective->numTargets; targetIndex++) {
+								const auto* questTargetFinal = area.second._objective->targets[targetIndex];
+								if (!questTargetFinal) {
+									continue;
+								}
+
+								for (const auto* targetReferenceFinal : questTargetFinal->target) {
+									if (!targetReferenceFinal) {
+										continue;
+									}
+
+									const auto refr = targetReferenceFinal->reference.get();
+									if (!refr || !ProximityMarkers::IsInSameCellOrWorldspace(player, refr.get())) {
+										continue;
+									}
+
+									const auto poss = refr->GetPosition();
+									pushArea(
+										area.second._objective,
+										refr->GetFormID(),
+										area.second._x + poss.x,
+										area.second._y + poss.y,
+										area.second._radius);
+								}
+							}
+						}
+					}
+
+					// 2. Active static proximity marker objectives (e.g. CAS_ProximityObjectiveMarker with ExtraRadius).
+					REX::INFO(
+						"GetAreas: MapProximityAreas={}, player->objectives={}, CustomMarkerForm={:08X}",
+						Shared::PipboyMap::MapProximityAreas.size(),
+						player->objectives.size(),
+						Shared::CustomProximityMapMarkerForm ? Shared::CustomProximityMapMarkerForm->GetFormID() : 0);
+
+					for (const auto& instObj : player->objectives) {
+						const auto* obj = instObj.objective;
+						if (!obj || !obj->ownerQuest ||
+							!Shared::IsQuestActive(obj->ownerQuest) ||
+							!Shared::IsObjectiveDisplayed(obj) ||
+							!obj->targets)
 						{
 							continue;
 						}
 
-						REX::DEBUG("Objective num targets: {}, targets size: {}", area.second._objective->numTargets, area.second._objective->targets[0]->target.size());
-						
-						for (std::uint32_t targetIndex = 0; targetIndex < area.second._objective->numTargets; targetIndex++) {
-							const auto questTargetFinal = area.second._objective->targets[targetIndex];
-							for (const auto targetReferenceFinal : questTargetFinal->target) {
-								const auto poss = targetReferenceFinal->reference->GetPosition();
+						for (std::uint32_t targetIndex = 0; targetIndex < obj->numTargets; targetIndex++) {
+							const auto* questTargetFinal = obj->targets[targetIndex];
+							if (!questTargetFinal) {
+								continue;
+							}
 
-								Scaleform::GFx::Value entry;
-								a_params.movie->asMovieRoot->CreateObject(&entry);
+							for (const auto* targetReferenceFinal : questTargetFinal->target) {
+								if (!targetReferenceFinal) {
+									continue;
+								}
 
-								entry.SetMember("x", area.second._x + poss.x);
-								entry.SetMember("y", area.second._y + poss.y);
-								entry.SetMember("radius", area.second._radius);
-								Scaleform::GFx::Value texx = area.second._objective->displayText.c_str();
-								entry.SetMember("obj_text", texx);
-								arrVal.PushBack(entry);
+								const auto refr = targetReferenceFinal->reference.get();
+								if (!refr) {
+									continue;
+								}
 
-								REX::DEBUG("Area from CPP: x: {}, y: {}, radius: {}", area.second._x + poss.x, area.second._y + poss.y, area.second._radius);
+								const bool sameCell = ProximityMarkers::IsInSameCellOrWorldspace(player, refr.get());
+								const bool isStatic = Shared::IsRadiusMarkerStatic(refr.get());
+								const auto* extraRadius = refr->extraList ? refr->extraList->GetByType<RE::ExtraRadius>() : nullptr;
+								const float radius = extraRadius ? extraRadius->radius : -1.0f;
+
+								if (!sameCell || !isStatic || radius <= 0.0f) {
+									const auto* pCell = player->GetParentCell() ? player->GetParentCell() : player->GetSaveParentCell();
+									const auto* tCell = refr->GetParentCell() ? refr->GetParentCell() : refr->GetSaveParentCell();
+									REX::INFO(
+										"GetAreas: skip obj='{}' ref={:08X} base={:08X} sameCell={} isStatic={} radius={} | pCell={:08X}(int={},ws={:08X}) tCell={:08X}(int={},ws={:08X})",
+										obj->displayText.c_str(),
+										refr->GetFormID(),
+										refr->GetObjectReference() ? refr->GetObjectReference()->GetFormID() : 0,
+										sameCell,
+										isStatic,
+										radius,
+										pCell ? pCell->GetFormID() : 0,
+										pCell ? pCell->IsInterior() : false,
+										(pCell && !pCell->IsInterior() && pCell->worldSpace) ? pCell->worldSpace->GetFormID() : 0,
+										tCell ? tCell->GetFormID() : 0,
+										tCell ? tCell->IsInterior() : false,
+										(tCell && !tCell->IsInterior() && tCell->worldSpace) ? tCell->worldSpace->GetFormID() : 0);
+									continue;
+								}
+
+								const auto poss = refr->GetPosition();
+								pushArea(obj, refr->GetFormID(), poss.x, poss.y, radius);
 							}
 						}
 					}
 				}
+
 				Scaleform::GFx::Value rett;
 				a_params.movie->asMovieRoot->CreateObject(&rett);
 				rett.SetMember("retArr", arrVal);
